@@ -638,11 +638,11 @@ async def form_send_cb(call: CallbackQuery, state: FSMContext, bot: Bot) -> None
     await state.clear()
     try:
         await call.message.edit_text(
-            f"✅ Анкета отправлена ({ok}/{len(recipients)}). Спасибо!"
+            f"✅ Анкета отправлена. Спасибо!"
         )
     except Exception:
         await call.message.answer(
-            f"✅ Анкета отправлена ({ok}/{len(recipients)}). Спасибо!"
+            f"✅ Анкета отправлена. Спасибо!"
         )
     await call.answer()
 
