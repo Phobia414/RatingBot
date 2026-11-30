@@ -120,11 +120,8 @@ async def get_recipients() -> list[int]:
 
 
 # ===================== КЛАВИАТУРЫ =====================
-def rating_keyboard(post_message: Message) -> InlineKeyboardMarkup:
-    """Создает клавиатуру на основе объекта опубликованного сообщения."""
-    channel_id = post_message.chat.id
-    message_id = post_message.message_id
-
+def rating_keyboard(channel_id: int, message_id: int, channel_username: str | None) -> InlineKeyboardMarkup:
+    """Создает клавиатуру для оценки и комментариев."""
     stars = [
         InlineKeyboardButton(
             text=f"{i}⭐", callback_data=f"r:{channel_id}:{message_id}:{i}"
@@ -137,12 +134,10 @@ def rating_keyboard(post_message: Message) -> InlineKeyboardMarkup:
         callback_data=f"avg:{channel_id}:{message_id}",
     )
 
-    # Формируем правильную ссылку на комментарии (?comment=1)
-    # Она работает как для публичных, так и для приватных каналов
-    if post_message.chat.username:
-        comment_url = f"https://t.me/{post_message.chat.username}/{message_id}?comment=1"
+    # Формируем ссылку на комментарии (?comment=1)
+    if channel_username:
+        comment_url = f"https://t.me/{channel_username}/{message_id}?comment=1"
     else:
-        # Для приватного канала убираем префикс -100
         ch_id_str = str(channel_id)
         if ch_id_str.startswith("-100"):
             ch_id_str = ch_id_str[4:]
@@ -150,7 +145,6 @@ def rating_keyboard(post_message: Message) -> InlineKeyboardMarkup:
 
     comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_url)
 
-    # Возвращаем красивую клавиатуру: звезды -> оценки -> комменты
     return InlineKeyboardMarkup(inline_keyboard=[stars, [avg_btn], [comment_btn]])
 
 
@@ -387,8 +381,10 @@ async def admin_publish(message: Message, bot: Bot) -> None:
         return
 
     try:
-        # Передаем объект sent в функцию (кнопка комментов соберется сама)
-        kb = rating_keyboard(sent)
+        # Получаем username канала, чтобы сформировать красивую ссылку
+        chat_info = await bot.get_chat(CHANNEL_ID)
+        kb = rating_keyboard(CHANNEL_ID, sent.message_id, chat_info.username)
+
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=sent.message_id,
@@ -426,8 +422,9 @@ async def _flush_admin_album(mgid: str, bot: Bot) -> None:
 
     first = sent_ids[0]
     try:
-        # Передаем объект first в функцию
-        kb = rating_keyboard(first)
+        chat_info = await bot.get_chat(CHANNEL_ID)
+        kb = rating_keyboard(CHANNEL_ID, first.message_id, chat_info.username)
+
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=first.message_id,
