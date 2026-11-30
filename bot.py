@@ -23,10 +23,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ===================== КОНФИГ =====================
-BOT_TOKEN  = os.getenv("BOT_TOKEN", "")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
-ADMIN_IDS  = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
-DB_PATH    = os.getenv("DB_PATH", "ratings.db")
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
+DB_PATH = os.getenv("DB_PATH", "ratings.db")
 # ==================================================
 
 logging.basicConfig(
@@ -37,25 +37,25 @@ log = logging.getLogger("rating_bot")
 
 # ===================== БУФЕР АЛЬБОМОВ =====================
 album_buffer: dict[str, list[Message]] = defaultdict(list)
-album_tasks:  dict[str, asyncio.Task]   = {}
+album_tasks: dict[str, asyncio.Task] = {}
 
-# ===================== РОУТЕРЫ (порядок включения важен!) =====================
-main_router     = Router(name="main")      # /start /cancel /help
-admin_router    = Router(name="admin")     # /trust /untrust /trusted + публикация
-rating_router   = Router(name="rating")    # оценки в канале
-form_router     = Router(name="form")      # шаги анкеты
-suggest_router  = Router(name="suggest")   # шаг предложки
-fallback_router = Router(name="fallback")  # ловит устаревшие callback'и
+# ===================== РОУТЕРЫ =====================
+main_router = Router(name="main")
+admin_router = Router(name="admin")
+rating_router = Router(name="rating")
+form_router = Router(name="form")
+suggest_router = Router(name="suggest")
+fallback_router = Router(name="fallback")
 
 
 # ===================== FSM =====================
 class AdminForm(StatesGroup):
-    name       = State()
-    age        = State()
+    name = State()
+    age = State()
     experience = State()
-    why        = State()
-    contact    = State()
-    confirm    = State()
+    why = State()
+    contact = State()
+    confirm = State()
 
 
 class SuggestionForm(StatesGroup):
@@ -64,7 +64,6 @@ class SuggestionForm(StatesGroup):
 
 # ===================== БАЗА =====================
 async def init_db() -> None:
-    # Гарантируем папку под БД (важно для BotHost: /app/data должен существовать)
     db_dir = os.path.dirname(os.path.abspath(DB_PATH))
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
@@ -114,26 +113,60 @@ async def init_db() -> None:
 
 
 async def get_recipients() -> list[int]:
-    """Доверенные админы; если пусто — главные ADMIN_IDS."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT user_id FROM trusted_admins") as cur:
             rows = await cur.fetchall()
     return [r[0] for r in rows] if rows else list(ADMIN_IDS)
 
 
+# ===================== ССЫЛКА НА КОММЕНТАРИИ =====================
+async def get_discussion_thread_link(bot: Bot, channel_id: int, message_id: int) -> str | None:
+    """Генерирует ссылку на изолированную ветку обсуждения (тред)."""
+    try:
+        # Получаем "корневое" сообщение из группы обсуждений
+        discussion_message = await bot.get_discussion_message(
+            chat_id=channel_id,
+            message_id=message_id
+        )
+    except Exception as e:
+        log.warning(f"Не удалось получить тред для {message_id}: {e}")
+        return None
+
+    # Формируем ссылку в зависимости от типа группы обсуждений
+    if discussion_message.chat.username:
+        # Публичная группа
+        return f"https://t.me/{discussion_message.chat.username}/{discussion_message.message_id}?thread={discussion_message.message_id}"
+    else:
+        # Приватная группа (убираем -100)
+        chat_id_str = str(discussion_message.chat.id)
+        if chat_id_str.startswith("-100"):
+            chat_id_str = chat_id_str[4:]
+        return f"https://t.me/c/{chat_id_str}/{discussion_message.message_id}?thread={discussion_message.message_id}"
+
+
 # ===================== КЛАВИАТУРЫ =====================
-def rating_keyboard(channel_id: int, message_id: int) -> InlineKeyboardMarkup:
+async def rating_keyboard(bot: Bot, channel_id: int, message_id: int) -> InlineKeyboardMarkup:
     stars = [
         InlineKeyboardButton(
             text=f"{i}⭐", callback_data=f"r:{channel_id}:{message_id}:{i}"
         )
         for i in range(1, 6)
     ]
+
     avg_btn = InlineKeyboardButton(
         text="📊 Средняя оценка",
         callback_data=f"avg:{channel_id}:{message_id}",
     )
-    return InlineKeyboardMarkup(inline_keyboard=[stars, [avg_btn]])
+
+    keyboard_rows = [stars, [avg_btn]]
+
+    # Пытаемся добавить кнопку комментариев
+    comment_link = await get_discussion_thread_link(bot, channel_id, message_id)
+    if comment_link:
+        comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_link)
+        keyboard_rows.append([comment_btn])
+
+    return InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
 
 
 def main_menu_keyboard(bot_username: str) -> InlineKeyboardMarkup:
@@ -141,7 +174,7 @@ def main_menu_keyboard(bot_username: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="💡 Предложить проект для обзора",
+                    text="💡 Предложить флуд для обзора",
                     url=f"https://t.me/{bot_username}?start=suggest",
                 )
             ],
@@ -155,9 +188,8 @@ def main_menu_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     )
 
 
-# ===================== MIDDLEWARE: трекинг known_users =====================
+# ===================== MIDDLEWARE =====================
 async def track_user_middleware(handler, event, data):
-    """Запоминаем всех, кто пишет боту или жмёт кнопки — для /trust @username."""
     user = getattr(event, "from_user", None)
     if user and not user.is_bot:
         try:
@@ -192,9 +224,9 @@ async def _start_admin_form(message: Message, state: FSMContext) -> None:
 async def _start_suggestion(message: Message, state: FSMContext) -> None:
     await state.set_state(SuggestionForm.content)
     await message.answer(
-        "💡 <b>Предложка для обзора флуда/ролевой</b>\n\n"
+        "💡 <b>Предложка флуда для обзора</b>\n\n"
         "Пришлите сюда <b>одно сообщение</b> — текст, фото, видео или гиф — "
-        "с описанием флуда/ролевой который хотите предложить для обзора.\n"
+        "с описанием флуда, который хотите предложить для обзора.\n"
         "📎 Можно отправить <b>альбом</b> (несколько фото/видео сразу) — "
         "он уйдёт админам как один альбом.\n\n"
         "/cancel — отмена."
@@ -203,10 +235,10 @@ async def _start_suggestion(message: Message, state: FSMContext) -> None:
 
 @main_router.message(Command("start"))
 async def cmd_start(
-    message: Message,
-    command: CommandObject,
-    state: FSMContext,
-    bot: Bot,
+        message: Message,
+        command: CommandObject,
+        state: FSMContext,
+        bot: Bot,
 ) -> None:
     await state.clear()
     args = (command.args or "").strip().lower()
@@ -221,10 +253,10 @@ async def cmd_start(
     me = await bot.get_me()
     await message.answer(
         "👋 <b>Добро пожаловать!</b>\n\n"
-        "Этот бот:\n\n"
-        "⭐ Принимает оценки постов в канале,\n"
-        "💡 Собирает предложки флудов для обзоров,\n"
-        "👑 Принимает анкеты в администрацию.\n\n"
+        "Этот бот:\n"
+        "⭐ принимает оценки постов в канале,\n"
+        "💡 собирает предложки флудов для обзоров,\n"
+        "👑 принимает анкеты в администрацию.\n\n"
         "Выберите действие:",
         reply_markup=main_menu_keyboard(me.username),
     )
@@ -265,8 +297,8 @@ async def cmd_trust(message: Message, command: CommandObject) -> None:
 
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT user_id FROM known_users WHERE LOWER(username) = LOWER(?)",
-            (arg,),
+                "SELECT user_id FROM known_users WHERE LOWER(username) = LOWER(?)",
+                (arg,),
         ) as cur:
             row = await cur.fetchone()
 
@@ -298,8 +330,8 @@ async def cmd_untrust(message: Message, command: CommandObject) -> None:
 
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT user_id FROM known_users WHERE LOWER(username) = LOWER(?)",
-            (arg,),
+                "SELECT user_id FROM known_users WHERE LOWER(username) = LOWER(?)",
+                (arg,),
         ) as cur:
             row = await cur.fetchone()
         if not row:
@@ -320,10 +352,10 @@ async def cmd_trusted(message: Message) -> None:
 
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT ta.user_id, ku.username, ku.first_name "
-            "FROM trusted_admins ta "
-            "LEFT JOIN known_users ku ON ku.user_id = ta.user_id "
-            "ORDER BY ta.added_at"
+                "SELECT ta.user_id, ku.username, ku.first_name "
+                "FROM trusted_admins ta "
+                "LEFT JOIN known_users ku ON ku.user_id = ta.user_id "
+                "ORDER BY ta.added_at"
         ) as cur:
             rows = await cur.fetchall()
 
@@ -340,7 +372,7 @@ async def cmd_trusted(message: Message) -> None:
     await message.answer("\n".join(lines))
 
 
-# ===================== ПУБЛИКАЦИЯ (админ, не команда, без FSM-состояния) =====================
+# ===================== ПУБЛИКАЦИЯ =====================
 def _is_not_command(message: Message) -> bool:
     return not (message.text and message.text.startswith("/"))
 
@@ -352,15 +384,11 @@ def _is_not_command(message: Message) -> bool:
     _is_not_command,
 )
 async def admin_publish(message: Message, bot: Bot) -> None:
-    # Альбомы от админа: публикуем как один пост через copy_messages
     if message.media_group_id:
         mgid = message.media_group_id
         album_buffer[f"pub:{mgid}"].append(message)
-
         if f"pub:{mgid}" not in album_tasks:
-            album_tasks[f"pub:{mgid}"] = asyncio.create_task(
-                _flush_admin_album(mgid, bot)
-            )
+            album_tasks[f"pub:{mgid}"] = asyncio.create_task(_flush_admin_album(mgid, bot))
         return
 
     try:
@@ -374,22 +402,21 @@ async def admin_publish(message: Message, bot: Bot) -> None:
         return
 
     try:
+        # ВАЖНО: здесь добавлен await и передача bot
+        kb = await rating_keyboard(bot, CHANNEL_ID, sent.message_id)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=sent.message_id,
-            reply_markup=rating_keyboard(CHANNEL_ID, sent.message_id),
+            reply_markup=kb,
         )
     except Exception as e:
         await message.answer(f"⚠️ Опубликовано, но кнопки не добавились: {e}")
         return
 
-    await message.answer(
-        f"✅ Опубликовано. ID сообщения: <code>{sent.message_id}</code>"
-    )
+    await message.answer(f"✅ Опубликовано. Message ID: <code>{sent.message_id}</code>")
 
 
 async def _flush_admin_album(mgid: str, bot: Bot) -> None:
-    """Публикует альбом админа в канал как один пост + кнопки на первом."""
     key = f"pub:{mgid}"
     await asyncio.sleep(1.5)
 
@@ -409,38 +436,27 @@ async def _flush_admin_album(mgid: str, bot: Bot) -> None:
             message_ids=message_ids,
         )
     except Exception as e:
-        try:
-            await bot.send_message(chat_id, f"❌ Не удалось опубликовать альбом: {e}")
-        except Exception:
-            pass
+        await bot.send_message(chat_id, f"❌ Не удалось опубликовать альбом: {e}")
         return
 
-    # Кнопки ставим на первое сообщение альбома
     first_id = sent_ids[0].message_id
     try:
+        # ВАЖНО: здесь добавлен await и передача bot
+        kb = await rating_keyboard(bot, CHANNEL_ID, first_id)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=first_id,
-            reply_markup=rating_keyboard(CHANNEL_ID, first_id),
+            reply_markup=kb,
         )
     except Exception as e:
-        try:
-            await bot.send_message(
-                chat_id,
-                f"⚠️ Альбом опубликован, но кнопки не добавились: {e}",
-            )
-        except Exception:
-            pass
+        await bot.send_message(chat_id, f"⚠️ Альбом опубликован, но кнопки не добавились: {e}")
         return
 
-    try:
-        await bot.send_message(
-            chat_id,
-            f"✅ Пост опубликован ({len(message_ids)} файлов). "
-            f"Message ID первого: <code>{first_id}</code>",
-        )
-    except Exception:
-        pass
+    await bot.send_message(
+        chat_id,
+        f"✅ Альбом опубликован ({len(message_ids)} файлов). "
+        f"Message ID первого: <code>{first_id}</code>",
+    )
 
 
 # ===================== ОЦЕНКИ =====================
@@ -484,9 +500,9 @@ async def cb_avg(call: CallbackQuery) -> None:
 
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
-            "SELECT AVG(rating), COUNT(*) FROM ratings "
-            "WHERE channel_id = ? AND message_id = ?",
-            (channel_id, message_id),
+                "SELECT AVG(rating), COUNT(*) FROM ratings "
+                "WHERE channel_id = ? AND message_id = ?",
+                (channel_id, message_id),
         ) as cur:
             avg, cnt = await cur.fetchone()
 
@@ -500,7 +516,7 @@ async def cb_avg(call: CallbackQuery) -> None:
     )
 
 
-# ===================== АНКЕТА: ШАГИ =====================
+# ===================== АНКЕТА =====================
 @form_router.message(AdminForm.name)
 async def form_name(message: Message, state: FSMContext) -> None:
     if not message.text or message.text.startswith("/"):
@@ -526,9 +542,7 @@ async def form_age(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(age=text)
     await state.set_state(AdminForm.experience)
-    await message.answer(
-        "3️⃣ Был ли опыт в администрации флудов/каналов? Кратко."
-    )
+    await message.answer("3️⃣ Был ли опыт в администрации флудов/каналов? Кратко.")
 
 
 @form_router.message(AdminForm.experience)
@@ -549,7 +563,8 @@ async def form_why(message: Message, state: FSMContext) -> None:
     await state.update_data(why=message.text.strip())
     await state.set_state(AdminForm.contact)
     await message.answer(
-        "5️⃣ Ваш username для связи.\n"
+        "5️⃣ Контакт для связи (телеграм/почта/другое).\n"
+        "Можно /skip — пропустить."
     )
 
 
@@ -568,10 +583,10 @@ async def form_contact(message: Message, state: FSMContext) -> None:
 
     summary = (
         "📋 <b>Ваша анкета:</b>\n\n"
-        f"1️⃣ Имя: {data['name']}\n\n"
-        f"2️⃣ Возраст: {data['age']}\n\n"
-        f"3️⃣ Опыт: {data['experience']}\n\n"
-        f"4️⃣ Причина вступления: {data['why']}\n\n"
+        f"1️⃣ Имя: {data['name']}\n"
+        f"2️⃣ Возраст: {data['age']}\n"
+        f"3️⃣ Опыт: {data['experience']}\n"
+        f"4️⃣ Почему: {data['why']}\n"
         f"5️⃣ Контакт: {contact}\n\n"
         "Всё верно? Отправляем?"
     )
@@ -582,7 +597,7 @@ async def form_contact(message: Message, state: FSMContext) -> None:
             inline_keyboard=[
                 [
                     InlineKeyboardButton(text="✅ Отправить", callback_data="form:send"),
-                    InlineKeyboardButton(text="❌ Отмена",   callback_data="form:cancel"),
+                    InlineKeyboardButton(text="❌ Отмена", callback_data="form:cancel"),
                 ]
             ]
         ),
@@ -611,7 +626,7 @@ async def form_send_cb(call: CallbackQuery, state: FSMContext, bot: Bot) -> None
     text = (
         "📋 <b>Новая анкета в администрацию</b>\n\n"
         f"👤 {call.from_user.full_name} "
-        f"(@{call.from_user.username or 'без username'})\n\n"
+        f"(@{call.from_user.username or 'без username'})\n"
         f"🆔 <code>{call.from_user.id}</code>\n\n"
         f"1️⃣ Имя: {data['name']}\n"
         f"2️⃣ Возраст: {data['age']}\n"
@@ -638,11 +653,11 @@ async def form_send_cb(call: CallbackQuery, state: FSMContext, bot: Bot) -> None
     await state.clear()
     try:
         await call.message.edit_text(
-            f"✅ Анкета отправлена. Спасибо!"
+            f"✅ Анкета отправлена ({ok}/{len(recipients)}). Спасибо!"
         )
     except Exception:
         await call.message.answer(
-            f"✅ Анкета отправлена. Спасибо!"
+            f"✅ Анкета отправлена ({ok}/{len(recipients)}). Спасибо!"
         )
     await call.answer()
 
@@ -656,23 +671,17 @@ SUPPORTED_FIELDS = (
 
 @suggest_router.message(SuggestionForm.content)
 async def process_suggestion(message: Message, state: FSMContext, bot: Bot) -> None:
-    # защита от команд
     if message.text and message.text.startswith("/"):
         await message.answer("Пришлите текст/медиа или /cancel для отмены.")
         return
 
-    # --- АЛЬБОМ (несколько фото/видео) ---
     if message.media_group_id:
         mgid = message.media_group_id
         album_buffer[f"sug:{mgid}"].append(message)
-
         if f"sug:{mgid}" not in album_tasks:
-            album_tasks[f"sug:{mgid}"] = asyncio.create_task(
-                _flush_suggestion_album(mgid, bot, state)
-            )
-        return  # ответ пользователю дадим после сбора
+            album_tasks[f"sug:{mgid}"] = asyncio.create_task(_flush_suggestion_album(mgid, bot, state))
+        return
 
-    # --- ОДИНОЧНОЕ СООБЩЕНИЕ ---
     if not any(getattr(message, f, None) for f in SUPPORTED_FIELDS):
         await message.answer(
             "⚠️ Не могу распознать содержимое. "
@@ -684,7 +693,6 @@ async def process_suggestion(message: Message, state: FSMContext, bot: Bot) -> N
 
 
 async def _flush_suggestion_album(mgid: str, bot: Bot, state: FSMContext) -> None:
-    """Ждёт, пока придут все части альбома, и отправляет их админам."""
     key = f"sug:{mgid}"
     await asyncio.sleep(1.5)
 
@@ -700,10 +708,7 @@ async def _flush_suggestion_album(mgid: str, bot: Bot, state: FSMContext) -> Non
 
     recipients = await get_recipients()
     if not recipients:
-        try:
-            await bot.send_message(chat_id, "⚠️ Нет получателей предложек.")
-        except Exception:
-            pass
+        await bot.send_message(chat_id, "⚠️ Нет получателей предложек.")
         await state.clear()
         return
 
@@ -735,20 +740,14 @@ async def _flush_suggestion_album(mgid: str, bot: Bot, state: FSMContext) -> Non
             log.warning(f"album suggestion → {uid} failed: {e}")
 
     await state.clear()
-    try:
-        await bot.send_message(
-            chat_id,
-            f"✅ Альбом из {len(message_ids)} файлов отправлен "
-            f"({ok}/{len(recipients)}).",
-        )
-    except Exception:
-        pass
+    await bot.send_message(
+        chat_id,
+        f"✅ Альбом из {len(message_ids)} файлов отправлен "
+        f"({ok}/{len(recipients)}).",
+    )
 
 
-async def _send_single_suggestion(
-    message: Message, bot: Bot, state: FSMContext
-) -> None:
-    """Отправка одиночного сообщения (фото/видео/текст)."""
+async def _send_single_suggestion(message: Message, bot: Bot, state: FSMContext) -> None:
     recipients = await get_recipients()
     if not recipients:
         await message.answer("⚠️ Нет получателей предложек. Попробуйте позже.")
@@ -784,7 +783,7 @@ async def _send_single_suggestion(
 
     await state.clear()
     await message.answer(
-        f"✅ Спасибо! Предложка отправлена."
+        f"✅ Спасибо! Предложка отправлена ({ok}/{len(recipients)})."
     )
 
 
@@ -815,10 +814,6 @@ async def main() -> None:
     dp.message.outer_middleware(track_user_middleware)
     dp.callback_query.outer_middleware(track_user_middleware)
 
-    # ⚠️ Порядок критичен:
-    # 1) /start /cancel /help — первыми (в т.ч. чтобы /start сбрасывал FSM)
-    # 2) /trust /untrust /trusted + публикация (публикация с StateFilter(None))
-    # 3) оценки, 4) шаги анкеты, 5) шаг предложки, 6) fallback
     dp.include_router(main_router)
     dp.include_router(admin_router)
     dp.include_router(rating_router)
