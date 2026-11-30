@@ -784,7 +784,7 @@ async def _send_single_suggestion(
 
     await state.clear()
     await message.answer(
-        f"✅ Спасибо! Предложка отправлена ({ok}/{len(recipients)})."
+        f"✅ Спасибо! Предложка отправлена."
     )
 
 
