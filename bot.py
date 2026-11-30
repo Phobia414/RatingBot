@@ -119,33 +119,12 @@ async def get_recipients() -> list[int]:
     return [r[0] for r in rows] if rows else list(ADMIN_IDS)
 
 
-# ===================== ССЫЛКА НА КОММЕНТАРИИ =====================
-async def get_discussion_thread_link(bot: Bot, channel_id: int, message_id: int) -> str | None:
-    """Генерирует ссылку на изолированную ветку обсуждения (тред)."""
-    try:
-        # Получаем "корневое" сообщение из группы обсуждений
-        discussion_message = await bot.get_discussion_message(
-            chat_id=channel_id,
-            message_id=message_id
-        )
-    except Exception as e:
-        log.warning(f"Не удалось получить тред для {message_id}: {e}")
-        return None
-
-    # Формируем ссылку в зависимости от типа группы обсуждений
-    if discussion_message.chat.username:
-        # Публичная группа
-        return f"https://t.me/{discussion_message.chat.username}/{discussion_message.message_id}?thread={discussion_message.message_id}"
-    else:
-        # Приватная группа (убираем -100)
-        chat_id_str = str(discussion_message.chat.id)
-        if chat_id_str.startswith("-100"):
-            chat_id_str = chat_id_str[4:]
-        return f"https://t.me/c/{chat_id_str}/{discussion_message.message_id}?thread={discussion_message.message_id}"
-
-
 # ===================== КЛАВИАТУРЫ =====================
-async def rating_keyboard(bot: Bot, channel_id: int, message_id: int) -> InlineKeyboardMarkup:
+def rating_keyboard(post_message: Message) -> InlineKeyboardMarkup:
+    """Создает клавиатуру на основе объекта опубликованного сообщения."""
+    channel_id = post_message.chat.id
+    message_id = post_message.message_id
+
     stars = [
         InlineKeyboardButton(
             text=f"{i}⭐", callback_data=f"r:{channel_id}:{message_id}:{i}"
@@ -158,15 +137,21 @@ async def rating_keyboard(bot: Bot, channel_id: int, message_id: int) -> InlineK
         callback_data=f"avg:{channel_id}:{message_id}",
     )
 
-    keyboard_rows = [stars, [avg_btn]]
+    # Формируем правильную ссылку на комментарии (?comment=1)
+    # Она работает как для публичных, так и для приватных каналов
+    if post_message.chat.username:
+        comment_url = f"https://t.me/{post_message.chat.username}/{message_id}?comment=1"
+    else:
+        # Для приватного канала убираем префикс -100
+        ch_id_str = str(channel_id)
+        if ch_id_str.startswith("-100"):
+            ch_id_str = ch_id_str[4:]
+        comment_url = f"https://t.me/c/{ch_id_str}/{message_id}?comment=1"
 
-    # Пытаемся добавить кнопку комментариев
-    comment_link = await get_discussion_thread_link(bot, channel_id, message_id)
-    if comment_link:
-        comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_link)
-        keyboard_rows.append([comment_btn])
+    comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_url)
 
-    return InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
+    # Возвращаем красивую клавиатуру: звезды -> оценки -> комменты
+    return InlineKeyboardMarkup(inline_keyboard=[stars, [avg_btn], [comment_btn]])
 
 
 def main_menu_keyboard(bot_username: str) -> InlineKeyboardMarkup:
@@ -402,8 +387,8 @@ async def admin_publish(message: Message, bot: Bot) -> None:
         return
 
     try:
-        # ВАЖНО: здесь добавлен await и передача bot
-        kb = await rating_keyboard(bot, CHANNEL_ID, sent.message_id)
+        # Передаем объект sent в функцию (кнопка комментов соберется сама)
+        kb = rating_keyboard(sent)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=sent.message_id,
@@ -439,13 +424,13 @@ async def _flush_admin_album(mgid: str, bot: Bot) -> None:
         await bot.send_message(chat_id, f"❌ Не удалось опубликовать альбом: {e}")
         return
 
-    first_id = sent_ids[0].message_id
+    first = sent_ids[0]
     try:
-        # ВАЖНО: здесь добавлен await и передача bot
-        kb = await rating_keyboard(bot, CHANNEL_ID, first_id)
+        # Передаем объект first в функцию
+        kb = rating_keyboard(first)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
-            message_id=first_id,
+            message_id=first.message_id,
             reply_markup=kb,
         )
     except Exception as e:
@@ -455,7 +440,7 @@ async def _flush_admin_album(mgid: str, bot: Bot) -> None:
     await bot.send_message(
         chat_id,
         f"✅ Альбом опубликован ({len(message_ids)} файлов). "
-        f"Message ID первого: <code>{first_id}</code>",
+        f"Message ID первого: <code>{first.message_id}</code>",
     )
 
 
