@@ -119,9 +119,8 @@ async def get_recipients() -> list[int]:
     return [r[0] for r in rows] if rows else list(ADMIN_IDS)
 
 
-# ===================== БАЗОВАЯ КЛАВИАТУРА (БЕЗ КОММЕНТАРИЕВ) =====================
-def get_rating_keyboard(channel_id: int, message_id: int, comment_url: str | None = None) -> InlineKeyboardMarkup:
-    """Создает клавиатуру. Если передана ссылка на комменты - добавляет кнопку."""
+# ===================== КЛАВИАТУРЫ =====================
+def get_rating_keyboard(channel_id: int, message_id: int) -> InlineKeyboardMarkup:
     stars = [
         InlineKeyboardButton(
             text=f"{i}⭐", callback_data=f"r:{channel_id}:{message_id}:{i}"
@@ -134,46 +133,7 @@ def get_rating_keyboard(channel_id: int, message_id: int, comment_url: str | Non
         callback_data=f"avg:{channel_id}:{message_id}",
     )
 
-    keyboard_rows = [stars, [avg_btn]]
-
-    if comment_url:
-        comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_url)
-        keyboard_rows.append([comment_btn])
-
-    return InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
-
-
-# ===================== ФОНОВОЕ ДОБАВЛЕНИЕ КОММЕНТАРИЕВ =====================
-async def add_comments_button_later(bot: Bot, channel_id: int, message_id: int) -> None:
-    """Ждет 2 секунды, получает ссылку на тред и обновляет клавиатуру."""
-    await asyncio.sleep(2)  # Даем Telegram время создать тред
-
-    try:
-        # Пытаемся получить "корневое" сообщение в группе обсуждений
-        discussion_msg = await bot.get_discussion_message(
-            chat_id=channel_id,
-            message_id=message_id
-        )
-
-        if discussion_msg.chat.username:
-            comment_url = f"https://t.me/{discussion_msg.chat.username}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
-        else:
-            chat_id_str = str(discussion_msg.chat.id)
-            if chat_id_str.startswith("-100"):
-                chat_id_str = chat_id_str[4:]
-            comment_url = f"https://t.me/c/{chat_id_str}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
-
-        # Обновляем клавиатуру: теперь с кнопкой комментариев
-        kb = get_rating_keyboard(channel_id, message_id, comment_url)
-        await bot.edit_message_reply_markup(
-            chat_id=channel_id,
-            message_id=message_id,
-            reply_markup=kb,
-        )
-        log.info(f"Кнопка комментариев успешно добавлена к посту {message_id}")
-
-    except Exception as e:
-        log.warning(f"Не удалось добавить кнопку комментариев к {message_id}: {e}")
+    return InlineKeyboardMarkup(inline_keyboard=[stars, [avg_btn]])
 
 
 def main_menu_keyboard(bot_username: str) -> InlineKeyboardMarkup:
@@ -391,6 +351,7 @@ def _is_not_command(message: Message) -> bool:
     _is_not_command,
 )
 async def admin_publish(message: Message, bot: Bot) -> None:
+    # --- ОБРАБОТКА АЛЬБОМА ---
     if message.media_group_id:
         mgid = message.media_group_id
         album_buffer[f"pub:{mgid}"].append(message)
@@ -398,6 +359,7 @@ async def admin_publish(message: Message, bot: Bot) -> None:
             album_tasks[f"pub:{mgid}"] = asyncio.create_task(_flush_admin_album(mgid, bot))
         return
 
+    # --- ОДИНОЧНЫЙ ПОСТ ---
     try:
         sent = await bot.copy_message(
             chat_id=CHANNEL_ID,
@@ -409,15 +371,18 @@ async def admin_publish(message: Message, bot: Bot) -> None:
         return
 
     try:
-        # 1. Мгновенно ставим базовые кнопки (без комментариев)
         kb = get_rating_keyboard(CHANNEL_ID, sent.message_id)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=sent.message_id,
             reply_markup=kb,
         )
-        # 2. Запускаем фоновую задачу на добавление комментариев
-        asyncio.create_task(add_comments_button_later(bot, CHANNEL_ID, sent.message_id))
+
+        # Отправляем второе сообщение-якорь для комментариев
+        await bot.send_message(
+            chat_id=CHANNEL_ID,
+            text="💬 <b>Обсуждение</b>\n\nНажмите «Комментарии» ниже, чтобы обсудить пост выше."
+        )
 
     except Exception as e:
         await message.answer(f"⚠️ Опубликовано, но кнопки не добавились: {e}")
@@ -428,7 +393,7 @@ async def admin_publish(message: Message, bot: Bot) -> None:
 
 async def _flush_admin_album(mgid: str, bot: Bot) -> None:
     key = f"pub:{mgid}"
-    await asyncio.sleep(1.5)
+    await asyncio.sleep(1.5)  # Ждем, пока придут все файлы альбома
 
     messages = album_buffer.pop(key, [])
     album_tasks.pop(key, None)
@@ -451,15 +416,18 @@ async def _flush_admin_album(mgid: str, bot: Bot) -> None:
 
     first = sent_ids[0]
     try:
-        # 1. Мгновенно ставим базовые кнопки
         kb = get_rating_keyboard(CHANNEL_ID, first.message_id)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=first.message_id,
             reply_markup=kb,
         )
-        # 2. Фоновая задача для комментариев
-        asyncio.create_task(add_comments_button_later(bot, CHANNEL_ID, first.message_id))
+
+        # Отправляем сообщение-якорь для комментариев
+        await bot.send_message(
+            chat_id=CHANNEL_ID,
+            text="💬 <b>Обсуждение</b>\n\nНажмите «Комментарии» ниже, чтобы обсудить пост выше."
+        )
 
     except Exception as e:
         await bot.send_message(chat_id, f"⚠️ Альбом опубликован, но кнопки не добавились: {e}")
