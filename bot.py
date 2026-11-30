@@ -119,9 +119,41 @@ async def get_recipients() -> list[int]:
     return [r[0] for r in rows] if rows else list(ADMIN_IDS)
 
 
+# ===================== ПОЛУЧЕНИЕ ССЫЛКИ НА ОБСУЖДЕНИЕ =====================
+async def get_discussion_link(bot: Bot, channel_id: int, message_id: int) -> str | None:
+    """
+    Запрашивает у Telegram точную ссылку на тред обсуждения.
+    Делает 3 попытки с интервалом в 1 сек (Telegram может не сразу создать тред).
+    """
+    discussion_msg = None
+    for attempt in range(3):
+        try:
+            discussion_msg = await bot.get_discussion_message(
+                chat_id=channel_id,
+                message_id=message_id
+            )
+            if discussion_msg:
+                break
+        except Exception as e:
+            log.warning(f"Попытка {attempt + 1} получить тред не удалась: {e}")
+            await asyncio.sleep(1)
+
+    if not discussion_msg:
+        return None
+
+    # Формируем ссылку в зависимости от типа группы
+    if discussion_msg.chat.username:
+        return f"https://t.me/{discussion_msg.chat.username}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
+    else:
+        chat_id_str = str(discussion_msg.chat.id)
+        if chat_id_str.startswith("-100"):
+            chat_id_str = chat_id_str[4:]
+        return f"https://t.me/c/{chat_id_str}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
+
+
 # ===================== КЛАВИАТУРЫ =====================
-def rating_keyboard(channel_id: int, message_id: int, channel_username: str | None) -> InlineKeyboardMarkup:
-    """Создает клавиатуру для оценки и комментариев."""
+async def rating_keyboard(bot: Bot, channel_id: int, message_id: int) -> InlineKeyboardMarkup:
+    """Создает клавиатуру для оценки и (если есть тред) комментариев."""
     stars = [
         InlineKeyboardButton(
             text=f"{i}⭐", callback_data=f"r:{channel_id}:{message_id}:{i}"
@@ -134,18 +166,16 @@ def rating_keyboard(channel_id: int, message_id: int, channel_username: str | No
         callback_data=f"avg:{channel_id}:{message_id}",
     )
 
-    # Формируем ссылку на комментарии (?comment=1)
-    if channel_username:
-        comment_url = f"https://t.me/{channel_username}/{message_id}?comment=1"
-    else:
-        ch_id_str = str(channel_id)
-        if ch_id_str.startswith("-100"):
-            ch_id_str = ch_id_str[4:]
-        comment_url = f"https://t.me/c/{ch_id_str}/{message_id}?comment=1"
+    keyboard_rows = [stars, [avg_btn]]
 
-    comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_url)
+    # Пытаемся получить ссылку на комментарии
+    comment_link = await get_discussion_link(bot, channel_id, message_id)
+    if comment_link:
+        comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_link)
+        keyboard_rows.append([comment_btn])
+    # Если ссылку получить не удалось (тред удален/отключен), кнопка просто не появится
 
-    return InlineKeyboardMarkup(inline_keyboard=[stars, [avg_btn], [comment_btn]])
+    return InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
 
 
 def main_menu_keyboard(bot_username: str) -> InlineKeyboardMarkup:
@@ -381,9 +411,9 @@ async def admin_publish(message: Message, bot: Bot) -> None:
         return
 
     try:
-        # Получаем username канала, чтобы сформировать красивую ссылку
-        chat_info = await bot.get_chat(CHANNEL_ID)
-        kb = rating_keyboard(CHANNEL_ID, sent.message_id, chat_info.username)
+        # Ждем 1 секунду, чтобы Telegram успел создать тред в обсуждении
+        await asyncio.sleep(1)
+        kb = await rating_keyboard(bot, CHANNEL_ID, sent.message_id)
 
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
@@ -422,8 +452,9 @@ async def _flush_admin_album(mgid: str, bot: Bot) -> None:
 
     first = sent_ids[0]
     try:
-        chat_info = await bot.get_chat(CHANNEL_ID)
-        kb = rating_keyboard(CHANNEL_ID, first.message_id, chat_info.username)
+        # Ждем 1 секунду для создания треда
+        await asyncio.sleep(1)
+        kb = await rating_keyboard(bot, CHANNEL_ID, first.message_id)
 
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
