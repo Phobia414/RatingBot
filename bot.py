@@ -119,41 +119,9 @@ async def get_recipients() -> list[int]:
     return [r[0] for r in rows] if rows else list(ADMIN_IDS)
 
 
-# ===================== ПОЛУЧЕНИЕ ССЫЛКИ НА ОБСУЖДЕНИЕ =====================
-async def get_discussion_link(bot: Bot, channel_id: int, message_id: int) -> str | None:
-    """
-    Запрашивает у Telegram точную ссылку на тред обсуждения.
-    Делает 3 попытки с интервалом в 1 сек (Telegram может не сразу создать тред).
-    """
-    discussion_msg = None
-    for attempt in range(3):
-        try:
-            discussion_msg = await bot.get_discussion_message(
-                chat_id=channel_id,
-                message_id=message_id
-            )
-            if discussion_msg:
-                break
-        except Exception as e:
-            log.warning(f"Попытка {attempt + 1} получить тред не удалась: {e}")
-            await asyncio.sleep(1)
-
-    if not discussion_msg:
-        return None
-
-    # Формируем ссылку в зависимости от типа группы
-    if discussion_msg.chat.username:
-        return f"https://t.me/{discussion_msg.chat.username}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
-    else:
-        chat_id_str = str(discussion_msg.chat.id)
-        if chat_id_str.startswith("-100"):
-            chat_id_str = chat_id_str[4:]
-        return f"https://t.me/c/{chat_id_str}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
-
-
-# ===================== КЛАВИАТУРЫ =====================
-async def rating_keyboard(bot: Bot, channel_id: int, message_id: int) -> InlineKeyboardMarkup:
-    """Создает клавиатуру для оценки и (если есть тред) комментариев."""
+# ===================== БАЗОВАЯ КЛАВИАТУРА (БЕЗ КОММЕНТАРИЕВ) =====================
+def get_rating_keyboard(channel_id: int, message_id: int, comment_url: str | None = None) -> InlineKeyboardMarkup:
+    """Создает клавиатуру. Если передана ссылка на комменты - добавляет кнопку."""
     stars = [
         InlineKeyboardButton(
             text=f"{i}⭐", callback_data=f"r:{channel_id}:{message_id}:{i}"
@@ -168,14 +136,44 @@ async def rating_keyboard(bot: Bot, channel_id: int, message_id: int) -> InlineK
 
     keyboard_rows = [stars, [avg_btn]]
 
-    # Пытаемся получить ссылку на комментарии
-    comment_link = await get_discussion_link(bot, channel_id, message_id)
-    if comment_link:
-        comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_link)
+    if comment_url:
+        comment_btn = InlineKeyboardButton(text="💬 Комментарии", url=comment_url)
         keyboard_rows.append([comment_btn])
-    # Если ссылку получить не удалось (тред удален/отключен), кнопка просто не появится
 
     return InlineKeyboardMarkup(inline_keyboard=keyboard_rows)
+
+
+# ===================== ФОНОВОЕ ДОБАВЛЕНИЕ КОММЕНТАРИЕВ =====================
+async def add_comments_button_later(bot: Bot, channel_id: int, message_id: int) -> None:
+    """Ждет 2 секунды, получает ссылку на тред и обновляет клавиатуру."""
+    await asyncio.sleep(2)  # Даем Telegram время создать тред
+
+    try:
+        # Пытаемся получить "корневое" сообщение в группе обсуждений
+        discussion_msg = await bot.get_discussion_message(
+            chat_id=channel_id,
+            message_id=message_id
+        )
+
+        if discussion_msg.chat.username:
+            comment_url = f"https://t.me/{discussion_msg.chat.username}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
+        else:
+            chat_id_str = str(discussion_msg.chat.id)
+            if chat_id_str.startswith("-100"):
+                chat_id_str = chat_id_str[4:]
+            comment_url = f"https://t.me/c/{chat_id_str}/{discussion_msg.message_id}?thread={discussion_msg.message_id}"
+
+        # Обновляем клавиатуру: теперь с кнопкой комментариев
+        kb = get_rating_keyboard(channel_id, message_id, comment_url)
+        await bot.edit_message_reply_markup(
+            chat_id=channel_id,
+            message_id=message_id,
+            reply_markup=kb,
+        )
+        log.info(f"Кнопка комментариев успешно добавлена к посту {message_id}")
+
+    except Exception as e:
+        log.warning(f"Не удалось добавить кнопку комментариев к {message_id}: {e}")
 
 
 def main_menu_keyboard(bot_username: str) -> InlineKeyboardMarkup:
@@ -411,15 +409,16 @@ async def admin_publish(message: Message, bot: Bot) -> None:
         return
 
     try:
-        # Ждем 1 секунду, чтобы Telegram успел создать тред в обсуждении
-        await asyncio.sleep(1)
-        kb = await rating_keyboard(bot, CHANNEL_ID, sent.message_id)
-
+        # 1. Мгновенно ставим базовые кнопки (без комментариев)
+        kb = get_rating_keyboard(CHANNEL_ID, sent.message_id)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=sent.message_id,
             reply_markup=kb,
         )
+        # 2. Запускаем фоновую задачу на добавление комментариев
+        asyncio.create_task(add_comments_button_later(bot, CHANNEL_ID, sent.message_id))
+
     except Exception as e:
         await message.answer(f"⚠️ Опубликовано, но кнопки не добавились: {e}")
         return
@@ -452,15 +451,16 @@ async def _flush_admin_album(mgid: str, bot: Bot) -> None:
 
     first = sent_ids[0]
     try:
-        # Ждем 1 секунду для создания треда
-        await asyncio.sleep(1)
-        kb = await rating_keyboard(bot, CHANNEL_ID, first.message_id)
-
+        # 1. Мгновенно ставим базовые кнопки
+        kb = get_rating_keyboard(CHANNEL_ID, first.message_id)
         await bot.edit_message_reply_markup(
             chat_id=CHANNEL_ID,
             message_id=first.message_id,
             reply_markup=kb,
         )
+        # 2. Фоновая задача для комментариев
+        asyncio.create_task(add_comments_button_later(bot, CHANNEL_ID, first.message_id))
+
     except Exception as e:
         await bot.send_message(chat_id, f"⚠️ Альбом опубликован, но кнопки не добавились: {e}")
         return
